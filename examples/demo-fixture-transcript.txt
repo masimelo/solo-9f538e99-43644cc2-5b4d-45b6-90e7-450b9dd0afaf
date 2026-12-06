@@ -1,11 +1,11 @@
-[fixture] 临时根: /tmp/cgdoctor-fixture-tqaks3z8
-[fixture] uvicorn 已就绪: ok roots=/tmp/cgdoctor-fixture-tqaks3z8/cgroup / /tmp/cgdoctor-fixture-tqaks3z8/proc
+[fixture] 临时根: <临时目录>
+[fixture] uvicorn 已就绪: ok roots=<临时目录>/cgroup / <临时目录>/proc
 
 === 场景 1（模拟）：仅祖先组限流 ===
   report: 采样窗口约 1.2s 内，进程 'fake_burn'(宿主 PID 1001) 的 cgroup 链上有 1 级出现 CPU 限流：/cgdoctor-demo-ancestor[祖先组] 新增限流 11 个周期（限流时长 +990000us，配额 100000 100000（约 1.0 核））。 最主要限流级别为 /cgdoctor-demo-ancestor（祖先组）。 进程直接所在组 /cgdoctor-demo-ancestor/worker 自身新增限流为 0，说明限流由祖先组 /cgdoctor-demo-ancestor 的配额触发；祖先计数为整组口径，覆盖其下所有子组与进程（包括本目标进程之外的负载）。
-    /cgdoctor-demo-ancestor/worker ino=29229279 max=max 100000 throttle_delta=0
-    /cgdoctor-demo-ancestor ino=29229138 max=100000 100000 throttle_delta=11
-    / ino=29229132 max=max 100000 throttle_delta=0
+    /cgdoctor-demo-ancestor/worker ino=29885918 max=max 100000 throttle_delta=0
+    /cgdoctor-demo-ancestor ino=29885916 max=100000 100000 throttle_delta=11
+    / ino=29885902 max=max 100000 throttle_delta=0
   [PASS] S1 completed 且无需重测 — status=completed
   [PASS] 叶子组新增限流=0 — got=0
   [PASS] 祖先组新增限流>0 — got=11
@@ -13,10 +13,10 @@
   [PASS] 祖先带整组口径说明
 
 === 场景 2（模拟）：同名组重建 inode 变化 ===
-  [PASS] 样本1 inode 与磁盘一致 — 29229337 vs 29229337
-  [PASS] 同名重建后 inode 改变 — 29229337 -> 29229387
+  [PASS] 样本1 inode 与磁盘一致 — 29885927 vs 29885927
+  [PASS] 同名重建后 inode 改变 — 29885927 -> 29885938
   S1 status=retest_required
-    mismatch group_identity_changed @ /cgdoctor-demo-rebuild/app: 第 0 级（进程所在组）/cgdoctor-demo-rebuild/app 的组身份对不上：(dev=76, ino=29229337) -> (dev=76, ino=29229387)。路径名相同但 inode 不同，说明同名 cgroup 被删除后重建（或被替换）。
+    mismatch group_identity_changed @ /cgdoctor-demo-rebuild/app: 第 0 级（进程所在组）/cgdoctor-demo-rebuild/app 的组身份对不上：(dev=51, ino=29885927) -> (dev=51, ino=29885938)。路径名相同但 inode 不同，说明同名 cgroup 被删除后重建（或被替换）。
   [PASS] S1 提示 retest_required — codes=['group_identity_changed']
   [PASS] 捕获 app 级同名重建身份不一致 — codes=['group_identity_changed']
   [PASS] 进程身份未变（无 process_identity_changed）
@@ -33,4 +33,25 @@
   [PASS] 间隔越界返回 422 — http=422
   [PASS] /openapi.json 可用且含中文标题 — cgroup-doctor · cgroup v2 CPU 限流诊断
 
-[fixture] 结果：20 通过 / 0 失败；临时目录 /tmp/cgdoctor-fixture-tqaks3z8
+=== 演练冻结：延迟确认 + 父子组交错解除 + 失败重试 ===
+  [PASS] 演练组可见且初始为解冻 — groups=['thawed', 'thawed', 'thawed']
+  [PASS] 延迟确认最终判为 confirm_timeout — status=confirm_timeout
+  [PASS] 确认超时后未开始计时（无 confirmed/deadline）
+  [PASS] 确认超时后已撤回 cgroup.freeze=1 — self_flag=0
+  [PASS] 确认超时原因可查 — 在 0.6s 内未从 cgroup.events 读到 frozen 1，已撤回 cgroup.freeze=1
+  [PASS] 确认超时票据不占用组（可再次申请）
+  [PASS] 父组冻结时未申请的子组 B 实际为冻结（来源祖先） — b=frozen from=['ancestor:/cgdoctor-drill']
+  [PASS] 子组 A 冻结来源同时列出 self 与祖先 — from=['self', 'ancestor:/cgdoctor-drill']
+  [PASS] 父组提前解除成功 — reason=early_release
+  [PASS] 父组解除后子组 B 恢复
+  [PASS] 仍在暂停期的子组 A 持续冻结（来源仅 self） — status=frozen from=['self']
+  [PASS] 子组先解除后自己冻结标记为 0
+  [PASS] 父组仍冻结时子组如实显示 frozen 1 且来源为祖先 — events={'available': True, 'raw': 'populated 0\nfrozen 1', 'populated': 0, 'frozen': 1, 'error': None}
+  [PASS] 解除失败可查失败原因 — 解除冻结失败（early_release）：写入 <临时目录>/cgroup/cgdoctor-drill/pause-a/cgroup.freeze 失败：[Errno 13] Permission denied: '<临时目录>/cgroup/cgdoctor-drill/pause-a/cgroup.freeze'。实际冻结状态请查询该票据的 observation，排除原因后可重试解除
+  [PASS] 解除失败时实际状态仍为冻结
+  [PASS] 恢复后重试解除成功 — status=released
+  [PASS] 重试解除后实际状态恢复解冻
+  [PASS] 解除失败票据重试计数 >= 2 — attempts=2
+  [PASS] 同组重复申请返回 409 group_busy — http=409
+
+[fixture] 结果：39 通过 / 0 失败；临时目录 <临时目录>

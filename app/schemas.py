@@ -173,3 +173,132 @@ class HealthView(BaseModel):
     cgroup_v2_root_detected: bool
     cgroup2_magic: bool | None = None
     cgroup_controllers: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# 演练冻结（cgroup v2 freezer）
+# ---------------------------------------------------------------------------
+
+
+FreezeGroupId = Literal["parent", "child-a", "child-b"]
+
+
+class FreezeCreateRequest(BaseModel):
+    group: FreezeGroupId = Field(
+        ...,
+        description="要暂停的演练组：`parent`=父组 `/cgdoctor-drill`；"
+        "`child-a` / `child-b`=两个子组。服务只操作这三个自己创建的组，"
+        "且每组同时只受理一份申请。",
+        examples=["child-a"],
+    )
+    pause_seconds: float = Field(
+        30.0,
+        gt=0,
+        description="暂停时长（秒）。**从 cgroup.events 读到 frozen 1 确认冻结后才开始计时**；"
+        "到期自动解除。建议演示用 10~60 秒，实际范围由 "
+        "DRILL_MIN_PAUSE_SECONDS / DRILL_MAX_PAUSE_SECONDS 限定。",
+        examples=[30.0],
+    )
+    note: str | None = Field(
+        None, max_length=500, description="可选备注（如演练编号、负责人），仅用于票据记录。"
+    )
+
+
+class CgroupEventsView(BaseModel):
+    available: bool = Field(description="是否成功读取 cgroup.events")
+    raw: str | None = Field(None, description="cgroup.events 原始内容")
+    populated: int | None = Field(None, description="populated：组内（含子树）是否有任务")
+    frozen: int | None = Field(
+        None,
+        description="frozen：**实际生效**的冻结状态（1=冻结，0=未冻结）；"
+        "父组冻结时子组也会显示 1。",
+    )
+    error: str | None = None
+
+
+class FreezeGroupView(BaseModel):
+    group: FreezeGroupId
+    label: str = Field(description="中文名称")
+    kind: Literal["parent", "child"]
+    path: str = Field(description="服务自己创建的 cgroup 路径（相对 cgroup v2 根）")
+    exists: bool
+    self_freeze_flag: int | None = Field(
+        None, description="本组 cgroup.freeze 的值（1=本组自己申请了冻结，0=没有）"
+    )
+    events: CgroupEventsView
+    effective_state: Literal["frozen", "thawed", "unknown"] = Field(
+        description="按 cgroup.events.frozen 判定的**实际**状态；"
+        "子组解除后若父组仍冻结，这里仍为 frozen。"
+    )
+    frozen_by: list[str] = Field(
+        default_factory=list,
+        description="造成实际冻结的来源：`self` 表示本组自己的冻结申请；"
+        "`ancestor:<path>` 表示某个祖先组（如父组）仍在冻结。",
+    )
+    pending_confirmation: bool = Field(
+        description="已写入 cgroup.freeze=1，但 cgroup.events 尚未确认 frozen 1"
+    )
+    active_ticket: str | None = Field(None, description="当前占用该组的冻结申请编号")
+    error: str | None = None
+
+
+class DrillGroupsView(BaseModel):
+    enabled: bool = Field(description="DRILL_ENABLED 配置是否为真")
+    available: bool = Field(description="演练组是否已创建/可读写（不可用时接口返回 503）")
+    error: str | None = Field(None, description="不可用原因")
+    parent_path: str
+    groups: list[FreezeGroupView]
+
+
+class FreezeRequestView(BaseModel):
+    ticket: str = Field(description="冻结申请编号，用于查询和提前解除")
+    group: FreezeGroupId
+    group_path: str
+    pause_seconds: float = Field(description="申请的暂停时长（秒）")
+    note: str | None = None
+    status: Literal[
+        "confirming",
+        "frozen",
+        "releasing",
+        "released",
+        "confirm_timeout",
+        "release_failed",
+        "rollback_failed",
+        "failed",
+        "cancelled",
+    ] = Field(
+        description="confirming=等待 cgroup.events 确认；frozen=已确认并在计时；"
+        "released=已解除本组自身冻结（可能仍被父组冻结，见 observation）；"
+        "confirm_timeout=确认超时且已撤回；release_failed=解除失败，可重试；"
+        "rollback_failed=确认超时后撤回也失败，可重试解除。"
+    )
+    created_at: str
+    freeze_written_at: str | None = Field(None, description="写入 cgroup.freeze=1 的时间")
+    confirmed_at: str | None = Field(
+        None, description="cgroup.events 确认 frozen 1 的时间；**计时从这里开始**"
+    )
+    deadline_at: str | None = Field(None, description="自动解除时间（confirmed_at + pause_seconds）")
+    released_at: str | None = None
+    remaining_seconds: float | None = Field(
+        None, description="距离自动解除的剩余秒数（未确认时为 null）"
+    )
+    release_reason: str | None = Field(
+        None, description="解除原因：expired（到期自动）/ early_release（提前解除）/ "
+        "retry_release（重试解除）/ confirmation_timeout（确认超时撤回）"
+    )
+    release_error: str | None = Field(None, description="解除失败原因（可据此重试）")
+    release_attempts: int = 0
+    observation: FreezeGroupView = Field(description="查询时实时读取的组状态")
+    confirm_timeout_seconds: float
+    release_timeout_seconds: float
+
+
+class FreezeListItem(BaseModel):
+    ticket: str
+    group: FreezeGroupId
+    status: str
+    pause_seconds: float
+    created_at: str
+    deadline_at: str | None = None
+    remaining_seconds: float | None = None
+    release_error: str | None = None

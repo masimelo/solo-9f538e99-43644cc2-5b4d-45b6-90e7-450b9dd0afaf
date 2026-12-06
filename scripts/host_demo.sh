@@ -25,7 +25,8 @@ fi
 
 cd "$ROOT"
 echo "[host-demo] 启动 cgroup-doctor 于 127.0.0.1:${PORT} ..."
-CGROUP_ROOT=/sys/fs/cgroup PROC_ROOT=/proc \
+CGROUP_ROOT=/sys/fs/cgroup PROC_ROOT=/proc DRILL_ENABLED=true \
+  DRILL_PARENT_PATH=/cgdoctor-drill \
   "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" \
   >"/tmp/cgdoctor-host-api-${PORT}.log" 2>&1 &
 API_PID=$!
@@ -36,8 +37,12 @@ for _ in $(seq 1 50); do
   sleep 0.3
 done
 
-echo "[host-demo] 运行样例场景 ..."
+echo "[host-demo] 运行诊断样例场景 ..."
 CGROUP_ROOT=/sys/fs/cgroup PROC_ROOT=/proc \
   "$PYTHON" demo/lab_scenario.py --base-url "http://127.0.0.1:${PORT}" --root /sys/fs/cgroup
+
+echo "[host-demo] 运行演练冻结样例场景 ..."
+CGROUP_ROOT=/sys/fs/cgroup DRILL_PARENT_PATH=/cgdoctor-drill \
+  "$PYTHON" demo/freeze_scenario.py --base-url "http://127.0.0.1:${PORT}" --root /sys/fs/cgroup
 
 echo "[host-demo] 演示完成；API 日志: /tmp/cgdoctor-host-api-${PORT}.log"

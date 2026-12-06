@@ -1,0 +1,43 @@
+==============================================================================
+cgroup-doctor 演练冻结演示：延迟确认、父子组交错解除、失败重试
+API=http://127.0.0.1:8021  CGROUP_ROOT=<临时目录>/cgroup
+Swagger UI: http://127.0.0.1:8021/docs  →  /api/drill/freezes
+==============================================================================
+[preflight] /healthz cgroup_root=<临时目录>/cgroup
+  [PASS] 演练组可用且初始解冻 — ['thawed', 'thawed', 'thawed']
+  [PASS] child-a 观察进程正常消耗 CPU — utime=181 state=R
+  [PASS] child-b 观察进程正常消耗 CPU — utime=217 state=R
+
+=== 1. 父组冻结 -> 子组 A 冻结 -> 父组提前解除 ===
+  [PASS] 父组已确认冻结并开始计时 — confirmed=2026-12-06T23:10:17.682+00:00 deadline=2026-12-06T23:10:29.682+00:00
+  [PASS] 父组冻结传播到子组 B（B 无自己的申请，events.frozen=1） — child-b utime 停滞，state=T
+  [PASS] 组视图如实标注子组 B 的冻结来源为祖先 — from=['ancestor:/cgdoctor-drill']
+  [PASS] 父组提前解除成功 — reason=early_release
+  [PASS] 父组解除后子组 B 的实际冻结解除且观察进程恢复 — state=R utime=297
+  [PASS] 仍在暂停期的子组 A 持续冻结（仅来源 self） — from=['self'] state=T
+  [PASS] 子组 A 解除后观察进程恢复 — state=R
+
+=== 2. 子组 B 先解除，父组仍冻结：如实显示 frozen ===
+  [PASS] 子组 B 自己的冻结申请已解除（freeze=0）
+  [PASS] 父组仍冻结时子组 B 如实显示 frozen 1 且来源为祖先 — events={'available': True, 'raw': 'populated 1\nfrozen 1', 'populated': 1, 'frozen': 1, 'error': None} from=['ancestor:/cgdoctor-drill']
+  [PASS] 父组解除后子组 B 恢复 — state=R
+
+=== 3. 确认后才开始计时，到期自动解除 ===
+  [PASS] 短暂停票据已确认冻结
+  [PASS] 剩余时间不超过申请暂停时长 — remaining=2.8480577369919047 pause=3.0
+  [PASS] 到期后自动解除 — status=released reason=expired
+  [PASS] 自动解除后观察进程恢复
+
+=== 4. 解除失败可查、可重试 ===
+  [PASS] 解除失败进入 release_failed 并给出原因 — 解除冻结失败（early_release）：写入 <临时目录>/cgroup/cgdoctor-drill/pause-a/cgroup.freeze 失败：[Errno 13] Permission denied: '<临时目录>
+  [PASS] 失败时实际冻结状态可查（仍 frozen 且 self_freeze_flag=1）
+  [PASS] 恢复后重试解除成功 — status=released attempts=2
+  [PASS] 重试解除后观察进程恢复
+
+=== 5. 每组同时只受理一份申请 ===
+  [PASS] 同组第二份申请返回 409 group_busy — http=409 detail={'code': 'group_busy', 'message': '组 child-b 已有冻结申请 c2717b6f6c（状态 frozen），请先解除', 'group': 'child-b', 'ticket': 'c2717b6f6c', 'status': 'frozen'}
+
+==============================================================================
+演练冻结演示结果：22 项通过，0 项失败
+==============================================================================
+[freeze-fixture] 临时根: <临时目录>

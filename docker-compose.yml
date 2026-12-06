@@ -4,11 +4,16 @@
 #   docker compose up --build -d cgroup-doctor
 #   浏览器打开 http://localhost:8000/docs
 #
-# 运行两个样例演示（仅祖先组限流 / 同名组重建）：
+# 运行两个诊断样例（仅祖先组限流 / 同名组重建）：
 #   docker compose --profile demo run --rm demo-lab
+#
+# 运行演练冻结样例（需要 cgroup v2 freezer；父组/子组暂停、提前解除、失败重试）：
+#   docker compose --profile freeze run --rm freeze-lab
 #
 # 要求：宿主机使用 cgroup v2（`stat -fc %T /sys/fs/cgroup` 输出 cgroup2fs），
 # 且 Docker 支持 compose 的 cgroupns 选项（Docker Engine 20.10+ / Compose v2）。
+# 演练冻结的写操作只在服务自己创建的 /cgdoctor-drill 父组与两个子组内进行，
+# 不触碰宿主其他 cgroup。
 
 name: cgroup-doctor
 
@@ -24,16 +29,24 @@ services:
     # 以宿主 cgroup 命名空间视角读取 /host/proc/<pid>/cgroup 的真实宿主路径。
     cgroupns: host
     environment:
-      # 容器内通过只读绑定挂载访问宿主 cgroup v2 根与宿主 proc。
+      # 容器内通过绑定挂载访问宿主 cgroup v2 根与宿主 proc。
       CGROUP_ROOT: /host/sys/fs/cgroup
       PROC_ROOT: /host/proc
       SAMPLE_MIN_INTERVAL: "1"
       SAMPLE_MAX_INTERVAL: "300"
       SESSION_TTL_SECONDS: "1800"
       MAX_SESSIONS: "64"
+      # 演练冻结：只创建/操作自己的 /cgdoctor-drill 父组 + 两个子组。
+      DRILL_ENABLED: "true"
+      DRILL_PARENT_PATH: /cgdoctor-drill
+      DRILL_MIN_PAUSE_SECONDS: "1"
+      DRILL_MAX_PAUSE_SECONDS: "3600"
+      DRILL_CONFIRM_TIMEOUT_SECONDS: "5"
+      DRILL_RELEASE_TIMEOUT_SECONDS: "3"
+      DRILL_POLL_INTERVAL_SECONDS: "0.2"
     volumes:
-      # 宿主 cgroup v2 整棵层级只读挂载到 /host/sys/fs/cgroup。
-      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
+      # 宿主 cgroup v2 整棵层级挂载；诊断只读，演练冻结仅在自己创建的三个组内写。
+      - /sys/fs/cgroup:/host/sys/fs/cgroup:rw
       # 宿主 PID 命名空间的 proc，使 /docs 中填写的 PID 即宿主 PID。
       - /proc:/host/proc:ro
     restart: unless-stopped
@@ -50,7 +63,7 @@ services:
       start_period: 3s
       retries: 10
 
-  # 一次性样例演示容器：在宿主 cgroup v2 上真实创建演示组、制造限流、
+  # 一次性诊断样例容器：在宿主 cgroup v2 上真实创建演示组、制造限流、
   # 重建同名组，并通过 compose 网络调用 cgroup-doctor 的 API 做断言。
   # 仅在 `--profile demo` 时启动，不影响常规 `up`。
   demo-lab:
@@ -78,6 +91,36 @@ services:
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     command: ["python", "demo/lab_scenario.py"]
+    networks:
+      - cgdoctor-net
+
+  # 一次性演练冻结样例容器：往服务自己创建的父组/子组里放观察进程，
+  # 通过 /api/drill 接口做暂停、提前解除、到期自动解除、失败重试断言。
+  # 仅在 `--profile freeze` 时启动。
+  freeze-lab:
+    image: cgroup-doctor:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cgroup-doctor-freeze-lab
+    profiles: ["freeze"]
+    depends_on:
+      cgroup-doctor:
+        condition: service_healthy
+    privileged: true
+    pid: host
+    cgroupns: host
+    user: "0:0"
+    environment:
+      API_BASE: http://cgroup-doctor:8000
+      CGROUP_ROOT: /sys/fs/cgroup
+      DRILL_PARENT_PATH: /cgdoctor-drill
+      DRILL_DEMO_LONG_PAUSE: "20"
+      DRILL_DEMO_SHORT_PAUSE: "4"
+    volumes:
+      # 需要写演练组的 cgroup.freeze（观察进程移入组内以验证真实冻结）。
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: ["python", "demo/freeze_scenario.py"]
     networks:
       - cgdoctor-net
 

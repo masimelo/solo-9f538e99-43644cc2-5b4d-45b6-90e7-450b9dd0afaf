@@ -42,6 +42,13 @@ def _root_env(name: str, default: str) -> str:
     return raw.rstrip("/") or "/"
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Settings:
     cgroup_root: str = "/sys/fs/cgroup"
@@ -50,6 +57,15 @@ class Settings:
     max_interval: float = 300.0
     session_ttl_seconds: int = 1800
     max_sessions: int = 64
+    # --- 演练冻结（cgroup v2 freezer）---
+    drill_enabled: bool = False
+    drill_parent_path: str = "/cgdoctor-drill"
+    drill_children: tuple[str, str] = ("pause-a", "pause-b")
+    drill_min_pause_seconds: float = 1.0
+    drill_max_pause_seconds: float = 3600.0
+    drill_confirm_timeout_seconds: float = 5.0
+    drill_release_timeout_seconds: float = 3.0
+    drill_poll_interval_seconds: float = 0.2
 
     def validate_interval(self, interval: float) -> float:
         if not isinstance(interval, (int, float)) or interval != interval:  # NaN 检查
@@ -60,6 +76,19 @@ class Settings:
             )
         return float(interval)
 
+    def validate_pause(self, pause_seconds: float) -> float:
+        if (
+            not isinstance(pause_seconds, (int, float))
+            or pause_seconds != pause_seconds
+        ):
+            raise ValueError("暂停时长必须是数字")
+        if not (self.drill_min_pause_seconds <= pause_seconds <= self.drill_max_pause_seconds):
+            raise ValueError(
+                f"暂停时长需在 {self.drill_min_pause_seconds:g}~"
+                f"{self.drill_max_pause_seconds:g} 秒之间"
+            )
+        return float(pause_seconds)
+
 
 def load_settings() -> Settings:
     return Settings(
@@ -69,4 +98,11 @@ def load_settings() -> Settings:
         max_interval=_float_env("SAMPLE_MAX_INTERVAL", 300.0),
         session_ttl_seconds=_int_env("SESSION_TTL_SECONDS", 1800),
         max_sessions=_int_env("MAX_SESSIONS", 64),
+        drill_enabled=_bool_env("DRILL_ENABLED", False),
+        drill_parent_path=_root_env("DRILL_PARENT_PATH", "/cgdoctor-drill"),
+        drill_min_pause_seconds=_float_env("DRILL_MIN_PAUSE_SECONDS", 1.0),
+        drill_max_pause_seconds=_float_env("DRILL_MAX_PAUSE_SECONDS", 3600.0),
+        drill_confirm_timeout_seconds=_float_env("DRILL_CONFIRM_TIMEOUT_SECONDS", 5.0),
+        drill_release_timeout_seconds=_float_env("DRILL_RELEASE_TIMEOUT_SECONDS", 3.0),
+        drill_poll_interval_seconds=_float_env("DRILL_POLL_INTERVAL_SECONDS", 0.2),
     )
